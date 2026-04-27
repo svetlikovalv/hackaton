@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Робот Мониторинг</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #1a1a1a; color: #eee; margin: 0; padding: 20px; }
+        h1 { text-align: center; color: #4CAF50; }
+        
+        .container { display: flex; flex-wrap: wrap; gap: 20px; justify-content: center; }
+        
+        /* Панели */
+        .panel { background: #2d2d2d; border-radius: 12px; padding: 20px; box-shadow: 0 4px 15px rgba(0,0,0,0.5); width: 350px; }
+        .panel h2 { margin-top: 0; border-bottom: 2px solid #444; padding-bottom: 10px; font-size: 18px; }
+        
+        /* Карта */
+        #mapContainer { position: relative; width: 500px; height: 500px; background: #000; border: 2px solid #555; border-radius: 12px; overflow: hidden; }
+        canvas { display: block; }
+        
+        /* Метрики */
+        .metric-row { display: flex; justify-content: space-between; margin-bottom: 10px; font-size: 16px; }
+        .metric-val { font-weight: bold; color: #4CAF50; font-family: monospace; font-size: 18px; }
+        
+        /* Управление */
+        .control-group { margin-bottom: 15px; }
+        label { display: block; margin-bottom: 5px; cursor: pointer; }
+        input[type="checkbox"] { transform: scale(1.2); margin-right: 10px; }
+        
+        .btn { background: #4CAF50; color: white; border: none; padding: 10px 20px; border-radius: 5px; cursor: pointer; width: 100%; font-size: 16px; transition: 0.3s; }
+        .btn:hover { background: #45a049; }
+        
+        .input-field { width: 90%; padding: 8px; margin-bottom: 10px; background: #444; border: 1px solid #555; color: white; border-radius: 4px; }
+    </style>
+</head>
+<body>
+
+    <h1>🤖 Система мониторинга мобильного робота</h1>
+
+    <div class="container">
+        
+        <!-- Левая колонка: Статистика и Настройки -->
+        <div class="panel">
+            <h2>📊 Телеметрия</h2>
+            <div class="metric-row"><span>Скорость:</span> <span id="val_speed" class="metric-val">0.00</span> м/с</div>
+            <div class="metric-row"><span>Заряд:</span> <span id="val_battery" class="metric-val">100</span> %</div>
+            <div class="metric-row"><span>Угол:</span> <span id="val_angle" class="metric-val">0</span> °</div>
+            <div class="metric-row"><span>Коорд. X:</span> <span id="val_x" class="metric-val">0.00</span> м</div>
+            <div class="metric-row"><span>Коорд. Y:</span> <span id="val_y" class="metric-val">0.00</span> м</div>
+        </div>
+
+        <div class="panel">
+            <h2>⚙️ Фильтры данных</h2>
+            <div class="control-group">
+                <label><input type="checkbox" id="chk_lidar" checked onchange="toggleFilter('show_lidar', this.checked)"> Показывать Лидар (Препятствия)</label>
+                <label><input type="checkbox" id="chk_traj" checked onchange="toggleFilter('show_trajectory', this.checked)"> Показывать Траекторию</label>
+            </div>
+            
+            <h2>🎮 Управление (Setters)</h2>
+            <div class="control-group">
+                <input type="number" id="set_num" class="input-field" placeholder="Номер (1-4)" value="1">
+                <input type="number" id="set_val" class="input-field" placeholder="Значение" value="1000">
+                <button class="btn" onclick="sendSetCommand()">Отправить команду</button>
+            </div>
+            <div id="cmd_status" style="margin-top:10px; color:#aaa; font-size:12px;"></div>
+        </div>
+
+        <!-- Правая колонка: Карта -->
+        <div class="panel" style="width: auto;">
+            <h2>🗺️ Карта окружения</h2>
+            <div id="mapContainer">
+                <canvas id="mapCanvas" width="500" height="500"></canvas>
+            </div>
+        </div>
+
+    </div>
+    <div class="panel">
+    <h3>Настройки отображения</h3>
+    <label><input type="checkbox" id="showLidar" checked> Показывать Лидар</label><br>
+    <label><input type="checkbox" id="showTrajectory" checked> Показывать Траекторию</label><br>
+    <label><input type="checkbox" id="showStats" checked> Показывать Статистику</label>
+    </div>
+    <script>
+        const canvas = document.getElementById('mapCanvas');
+        const ctx = canvas.getContext('2d');
+        const centerX = canvas.width / 2;
+        const centerY = canvas.height / 2;
+        const SCALE = 40; // 1 метр = 40 пикселей
+
+        // Функция отрисовки всего
+        function draw(data) {
+            // Очистка
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            // Сетка
+            drawGrid();
+
+            // 1. Траектория
+            if (data.trajectory && data.trajectory.length > 0) {
+                ctx.strokeStyle = 'rgba(0, 255, 0, 0.5)';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                data.trajectory.forEach((point, index) => {
+                    const px = centerX + point[0] * SCALE;
+                    const py = centerY - point[1] * SCALE; // Y инвертирован
+                    if (index === 0) ctx.moveTo(px, py);
+                    else ctx.lineTo(px, py);
+                });
+                ctx.stroke();
+            }
+
+            // 2. Лидар (Препятствия)
+            if (data.lidar && data.lidar.length > 0) {
+                ctx.fillStyle = '#00FFFF';
+                data.lidar.forEach(pt => {
+                    const rad = pt.angle * Math.PI / 180;
+                    // Координаты точки относительно робота
+                    const lx = pt.dist * Math.cos(rad);
+                    const ly = pt.dist * Math.sin(rad);
+                    
+                    // Абсолютные координаты на карте
+                    // Робот находится в (data.x, data.y). Точка смещена относительно него.
+                    // Но для простоты визуализации часто рисуют лидар относительно центра экрана (камера следит за роботом)
+                    // Или абсолютно. Давайте сделаем абсолютно, чтобы видеть движение.
+                    
+                    const absX = data.x + lx;
+                    const absY = data.y + ly;
+                    
+                    const screenX = centerX + absX * SCALE;
+                    const screenY = centerY - absY * SCALE;
+                    
+                    ctx.beginPath();
+                    ctx.arc(screenX, screenY, 2, 0, Math.PI*2);
+                    ctx.fill();
+                });
+            }
+
+            // 3. Робот
+            ctx.save();
+            ctx.translate(centerX + data.x * SCALE, centerY - data.y * SCALE);
+            ctx.rotate(-data.angle * Math.PI / 180);
+            
+            // Корпус
+            ctx.fillStyle = '#FF4444';
+            ctx.fillRect(-10, -10, 20, 20);
+            
+            // Направление взгляда
+            ctx.strokeStyle = '#FFFF00';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(0, -25);
+            ctx.stroke();
+            
+            ctx.restore();
+        }
+
+        function drawGrid() {
+            ctx.strokeStyle = '#333';
+            ctx.lineWidth = 1;
+            const step = 50;
+            for(let x=0; x<=canvas.width; x+=step) {
+                ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,canvas.height); ctx.stroke();
+            }
+            for(let y=0; y<=canvas.height; y+=step) {
+                ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(canvas.width,y); ctx.stroke();
+            }
+            // Оси
+            ctx.strokeStyle = '#555';
+            ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.moveTo(centerX,0); ctx.lineTo(centerX,canvas.height); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(0,centerY); ctx.lineTo(canvas.width,centerY); ctx.stroke();
+        }
+
+        // Обновление данных с сервера
+        async function update() {
+            try {
+                const res = await fetch('/api/status');
+                const data = await res.json();
+                
+                // Обновление текста
+                document.getElementById('val_speed').innerText = data.speed.toFixed(2);
+                document.getElementById('val_battery').innerText = data.battery.toFixed(1);
+                document.getElementById('val_angle').innerText = data.angle.toFixed(0);
+                document.getElementById('val_x').innerText = data.x.toFixed(2);
+                document.getElementById('val_y').innerText = data.y.toFixed(2);
+                
+                // Отрисовка
+                draw(data);
+            } catch (e) {
+                console.error("Ошибка получения данных:", e);
+            }
+        }
+
+        // Управление фильтрами
+        function toggleFilter(key, value) {
+            fetch('/api/set_filter', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({key: key, value: value})
+            });
+        }
+
+        // Отправка команды роботу
+        function sendSetCommand() {
+            const num = document.getElementById('set_num').value;
+            const val = document.getElementById('set_val').value;
+            const statusDiv = document.getElementById('cmd_status');
+            
+            statusDiv.innerText = "Отправка...";
+            fetch(`/api/set_robot?num=${num}&val=${val}`)
+                .then(r => r.text())
+                .then(txt => {
+                    statusDiv.innerText = "Ответ: " + txt;
+                    statusDiv.style.color = "#4CAF50";
+                })
+                .catch(e => {
+                    statusDiv.innerText = "Ошибка: " + e;
+                    statusDiv.style.color = "red";
+                });
+        }
+
+        // Запуск цикла обновления (10 раз в секунду)
+        setInterval(update, 100);
+    </script>
+</body>
+</html>
